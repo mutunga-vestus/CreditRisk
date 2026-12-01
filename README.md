@@ -73,7 +73,7 @@ While `SMTP_HOST` is empty, password-reset links are written to the server log i
 | `ML_API_URL` | `http://localhost:8100` | |
 | `ML_API_KEY` | empty | If set, sent as `X-API-Key` and checked by `serve.py` |
 | `COOKIE_SECURE` | `false` | Set `true` behind HTTPS |
-| `ADMIN_EMAILS` | empty | Comma-separated. Accounts registered with these emails get the staff pages |
+| `ADMIN_REGISTRATION_CODE` | empty | Secret that new staff enter at `/admin/register`. While empty, staff registration is closed |
 | `COMPANY_NAME` | `Kopa Check` | Printed on invoices |
 | `PAYMENT_INSTRUCTIONS` | empty | Shown to customers with an active loan, e.g. a Paybill number |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | | Mail for password resets |
@@ -170,8 +170,13 @@ downloads the PDF (`INV-000001.pdf`).
 
 ### Staff accounts
 
-There's no separate staff signup. Put emails in `ADMIN_EMAILS` before starting the server, then register an account
-with one of them. Anyone else who requests an `/admin` URL gets a 404.
+Set `ADMIN_REGISTRATION_CODE`, then:
+
+1. New staff register at `/admin/register` with the code and get a staff number (`STF-1001`, ...).
+2. They sign in at `/admin/login` with the number and password, then approve or reject loans at `/admin/loans`.
+
+Customers can't use the staff pages, and staff can't act on their own loan. Each decision records who made it.
+Five wrong passwords or codes lock that number or IP for 15 minutes.
 
 Payments are entered by hand. There's no M-Pesa integration, so customers can't mark themselves as paid.
 
@@ -181,8 +186,14 @@ Payments are entered by hand. There's no M-Pesa integration, so customers can't 
 go test ./...
 ```
 
-Covers the pricing maths, the instalment schedule, payment allocation in the statement package, and a few template
-checks. The Python service and the handlers' HTTP paths don't have tests.
+Covers the pricing maths, the instalment schedule, payment allocation in the statement package, and template checks.
+The staff flow tests need a throwaway database:
+
+```
+TEST_DATABASE_URL="postgres://user:pass@localhost:5432/creditrisk_test?sslmode=disable" go test ./...
+```
+
+The Python service has no tests.
 
 ## Known limitations
 

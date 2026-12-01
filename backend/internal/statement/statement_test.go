@@ -17,7 +17,7 @@ func active() Input {
 	in := sample()
 	d := time.Date(2026, 11, 20, 9, 0, 0, 0, eat)
 	in.Status, in.DisbursedAt = "disbursed", &d
-	in.Now = time.Date(2027, 3, 1, 12, 0, 0, 0, eat) // instalments due 20 Dec, 20 Jan, 20 Feb are in the past
+	in.Now = time.Date(2027, 3, 1, 12, 0, 0, 0, eat) 
 	return in
 }
 
@@ -29,7 +29,7 @@ func TestBuildAndPDF(t *testing.T) {
 	if inv.Number != "INV-000012" || inv.LoanRef != "LN-000012" {
 		t.Fatalf("bad numbers: %s %s", inv.Number, inv.LoanRef)
 	}
-	if inv.IssuedAt.Day() != 16 { // 22:30 UTC on 15 Nov is already 16 Nov in Nairobi
+	if inv.IssuedAt.Day() != 16 { 
 		t.Fatalf("issued date %v is not in Nairobi time", inv.IssuedAt)
 	}
 	if last := inv.Rows[len(inv.Rows)-1]; last.BalanceKES != 0 {

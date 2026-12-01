@@ -1,0 +1,14 @@
+{{define "content"}}{{template "staffshell" .}}{{end}}
+{{define "authform"}}
+<h1 class="font-display text-3xl font-extrabold">Staff sign in</h1>
+<div class="mt-6">{{template "alerts" .}}</div>
+<form method="post" action="/admin/login" class="space-y-4">
+  <div><label class="label" for="staff_number">Staff number</label>
+    <input class="input" id="staff_number" name="staff_number" autocomplete="username" inputmode="text" required placeholder="e.g. STF-1001" value="{{.StaffNumber}}"></div>
+  <div><label class="label" for="password">Password</label>
+    <input class="input" id="password" name="password" type="password" autocomplete="current-password" required></div>
+  <button class="btn w-full">Sign in</button>
+</form>
+<p class="mt-5 text-sm">New staff member? <a class="font-semibold underline" href="/admin/register">Register here</a></p>
+<p class="mt-2 text-sm">Applying for a loan? <a class="underline" href="/login">Customer log in</a></p>
+{{end}}

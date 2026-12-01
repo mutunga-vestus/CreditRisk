@@ -1,5 +1,4 @@
-// Package statement builds the loan invoice a customer sees on their dashboard and downloads as a PDF:
-// the loan terms, a month-by-month repayment schedule, and which instalments have been paid.
+
 package statement
 
 import (
@@ -8,7 +7,7 @@ import (
 	"math"
 	"strconv"
 	"time"
-	_ "time/tzdata" // so Nairobi time works on machines without a timezone database (such as Windows)
+	_ "time/tzdata" 
 
 	"github.com/go-pdf/fpdf"
 
@@ -22,7 +21,6 @@ var eat = func() *time.Location {
 	return time.FixedZone("EAT", 3*60*60)
 }()
 
-// Location is the timezone used for every date on an invoice.
 func Location() *time.Location { return eat }
 
 var statusLabels = map[string]string{
@@ -30,20 +28,19 @@ var statusLabels = map[string]string{
 	"rejected": "Rejected", "cancelled": "Cancelled",
 }
 
-// MethodLabels names the ways a payment can be recorded. MethodOrder is the order to list them in.
 var MethodLabels = map[string]string{
 	"mpesa": "M-Pesa", "bank": "Bank transfer", "cash": "Cash", "other": "Other",
 }
 var MethodOrder = []string{"mpesa", "bank", "cash", "other"}
 
-// Instalment statuses shown to the customer.
+
 const (
 	StatusPaid      = "Paid"
 	StatusPart      = "Part paid"
 	StatusOverdue   = "Overdue"
 	StatusNext      = "Next due"
 	StatusUpcoming  = "Upcoming"
-	StatusScheduled = "Scheduled" // loan not paid out yet
+	StatusScheduled = "Scheduled" 
 )
 
 type PaymentIn struct {
@@ -54,7 +51,6 @@ type PaymentIn struct {
 	Reference string
 }
 
-// Input is the saved loan application plus the customer it belongs to.
 type Input struct {
 	ID             int64
 	Status         string
@@ -68,7 +64,7 @@ type Input struct {
 	CustomerEmail  string
 	Issuer         string
 	Payments       []PaymentIn
-	Now            time.Time // zero means the current time; tests set it
+	Now            time.Time 
 }
 
 type Payment struct {
@@ -79,7 +75,6 @@ type Payment struct {
 	Reference   string
 }
 
-// Line is one instalment with how much of it has been paid.
 type Line struct {
 	pricing.Row
 	PaidKES float64
@@ -88,21 +83,21 @@ type Line struct {
 
 type NextPayment struct {
 	Due       time.Time
-	AmountKES float64 // what is still owed on that instalment
+	AmountKES float64 
 	Overdue   bool
 }
 
 type Invoice struct {
 	ID                int64
-	Number            string // INV-000012
-	LoanRef           string // LN-000012, the same reference shown on the dashboard
+	Number            string 
+	LoanRef           string 
 	StatusLabel       string
 	Issuer            string
 	CustomerName      string
 	CustomerEmail     string
 	IssuedAt          time.Time
 	Disbursed         bool
-	DisbursedAt       time.Time // zero until the loan is paid out
+	DisbursedAt       time.Time 
 	PrincipalKES      float64
 	AnnualRatePct     float64
 	Months            int
@@ -119,10 +114,7 @@ type Invoice struct {
 	Payments          []Payment
 }
 
-// Build returns nil when the application has no repayment terms yet (applications made before pricing existed).
-//
-// Payments are applied to the oldest unpaid instalment first. Repayment dates run from the payout date once
-// the loan has been paid out; before that they are indicative and start from the application date.
+
 func Build(in Input) *Invoice {
 	if in.Months <= 0 || in.AmountKES <= 0 || in.InstallmentKES <= 0 {
 		return nil
@@ -239,19 +231,19 @@ func (inv *Invoice) note() string {
 		"Payments are applied to the oldest unpaid instalment first. This invoice shows the repayment schedule and payments recorded so far."
 }
 
-// PDF renders the invoice as an A4 document.
+
 func (inv *Invoice) PDF() ([]byte, error) {
 	pdf := fpdf.New("P", "mm", "A4", "")
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 	pdf.SetMargins(15, 15, 15)
 	pdf.SetAutoPageBreak(false, 0)
-	pdf.SetCellMargin(2.2) // breathing room between right-aligned numbers and the next column
+	pdf.SetCellMargin(2.2) 
 	pdf.SetTitle(inv.Number, false)
 	pdf.AddPage()
 
 	ink := func() { pdf.SetTextColor(27, 35, 64) }
 	grey := func() { pdf.SetTextColor(110, 110, 120) }
-	room := func(h float64) { // start a new page if h mm will not fit
+	room := func(h float64) { 
 		if pdf.GetY()+h > 280 {
 			pdf.AddPage()
 			pdf.SetY(15)

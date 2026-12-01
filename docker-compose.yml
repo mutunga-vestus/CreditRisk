@@ -1,7 +1,7 @@
 # Runs the whole system: Postgres, the model API, and the web app.
 #   docker compose up --build        then open http://localhost:8080
 # Optional settings can go in a .env file next to this one, for example:
-#   ADMIN_EMAILS=you@example.com
+#   ADMIN_REGISTRATION_CODE=pick-a-long-secret   (lets new staff register at /admin/register)
 name: creditrisk
 
 services:
@@ -57,7 +57,7 @@ services:
       ML_API_URL: http://ml:8100
       ML_API_KEY: ${ML_API_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      ADMIN_REGISTRATION_CODE: ${ADMIN_REGISTRATION_CODE:-}
       COMPANY_NAME: ${COMPANY_NAME:-Kopa Check}
       PAYMENT_INSTRUCTIONS: ${PAYMENT_INSTRUCTIONS:-}
       SMTP_HOST: ${SMTP_HOST:-}

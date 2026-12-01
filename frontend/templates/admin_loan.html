@@ -1,17 +1,57 @@
 {{define "content"}}
-{{template "nav" .}}
+{{template "staffnav" .}}
 <main class="mx-auto max-w-5xl px-4 py-10">
-  <a href="/admin/loans" class="text-sm font-semibold underline">&larr; All loans</a>
+  <a href="/admin/loans" class="text-sm font-semibold underline">&larr; Back to loans</a>
   <h1 class="mt-2 font-display text-3xl font-extrabold">{{ref .Loan.ID}} &middot; {{.Loan.FullName}}</h1>
   <p class="mt-1 text-ink/70">{{.Loan.Email}}</p>
   <div class="mt-6">{{template "alerts" .}}</div>
 
-  <section class="rounded-2xl border border-ink/15 bg-white p-6">
+  {{with .Review}}
+  <section class="rounded-2xl border border-ink/15 bg-white p-6" aria-labelledby="applicant-title">
+    <h2 id="applicant-title" class="font-display text-lg font-extrabold">Applicant</h2>
+    {{if .ProfileChanged}}
+    <p role="alert" class="mt-3 rounded-lg border border-sun bg-sun/30 px-3 py-2 text-sm">This applicant changed their details on {{day .Profile.UpdatedAt}}, after the model scored them. The details below may not be the ones the model saw.</p>
+    {{end}}
+    {{with .Profile}}
+    <dl class="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+      <div><dt class="text-ink/60">Age</dt><dd class="font-semibold">{{.Age}}</dd></div>
+      <div><dt class="text-ink/60">Annual income</dt><dd class="font-semibold">{{kes .AnnualIncomeKES}}</dd></div>
+      <div><dt class="text-ink/60">Housing</dt><dd class="font-semibold">{{ownership .HomeOwnership}}</dd></div>
+      <div><dt class="text-ink/60">Time in current job</dt><dd class="font-semibold">{{printf "%.1f" .EmploymentYears}} years</dd></div>
+      <div><dt class="text-ink/60">Loan purpose</dt><dd class="font-semibold">{{intent .LoanIntent}}</dd></div>
+      <div><dt class="text-ink/60">Amount they asked for</dt><dd class="font-semibold">{{kes .RequestedAmountKES}}</dd></div>
+      <div><dt class="text-ink/60">Previous default on file</dt><dd class="font-semibold {{if eq .DefaultOnFile "Y"}}text-brick{{end}}">{{if eq .DefaultOnFile "Y"}}Yes{{else}}No{{end}}</dd></div>
+      <div><dt class="text-ink/60">Credit history</dt><dd class="font-semibold">{{.CreditHistoryYears}} years</dd></div>
+    </dl>
+    <p class="mt-3 text-xs text-ink/60">Details last updated {{day .UpdatedAt}}.</p>
+    {{else}}
+    <p class="mt-3 text-sm text-ink/70">This applicant has no saved details.</p>
+    {{end}}
+
+    <h3 class="mt-6 text-sm font-semibold text-ink/60">Model result and affordability</h3>
+    <dl class="mt-2 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+      {{with .Assessment}}
+      <div><dt class="text-ink/60">Repayment confidence</dt><dd class="font-semibold">{{percent .Probability}}</dd></div>
+      <div><dt class="text-ink/60">Model said</dt><dd class="font-semibold">{{if .Approved}}Approve, up to {{kes .AmountKES}}{{else}}Decline{{end}}</dd></div>
+      {{end}}
+      {{if .Profile}}
+      <div><dt class="text-ink/60">Loan as share of annual income</dt><dd class="font-semibold">{{percent .LoanShareOfIncome}}</dd></div>
+      {{if gt $.Loan.MonthlyInstallmentKES 0.0}}<div><dt class="text-ink/60">Instalment as share of monthly income</dt><dd class="font-semibold">{{percent .InstallmentShare}}</dd></div>{{end}}
+      {{end}}
+    </dl>
+    <p class="mt-3 text-xs text-ink/60">The model result is decision support, not a decision. Staff make the call.</p>
+  </section>
+  {{end}}
+
+  <section class="mt-6 rounded-2xl border border-ink/15 bg-white p-6">
     <div class="flex flex-wrap items-center justify-between gap-4">
-      <p class="text-sm text-ink/60">Status: <span class="font-semibold capitalize text-ink">{{.Loan.Status}}</span> &middot; Applied {{day .Loan.CreatedAt}}</p>
+      <div>
+        <p class="text-sm text-ink/60">Status: <span class="font-semibold capitalize text-ink">{{.Loan.Status}}</span> &middot; Applied {{day .Loan.CreatedAt}}</p>
+        {{if .Loan.DecidedAt}}<p class="mt-1 text-sm text-ink/60">{{if eq .Loan.Status "rejected"}}Rejected{{else}}Approved{{end}} by <span class="font-semibold text-ink">{{.Loan.DecidedByName}}{{if .Loan.DecidedByStaffNum}} ({{staffref .Loan.DecidedByStaffNum}}){{end}}</span> on {{day .Loan.DecidedAt}}</p>{{end}}
+      </div>
       <div class="flex flex-wrap gap-3">
         {{if eq .Loan.Status "pending"}}
-        <form method="post" action="/admin/loans/{{.Loan.ID}}/status"><input type="hidden" name="action" value="approve"><button class="btn">Approve</button></form>
+        <form method="post" action="/admin/loans/{{.Loan.ID}}/status" onsubmit="return confirm('Approve {{kes .Loan.AmountKES}} for {{.Loan.FullName}}?')"><input type="hidden" name="action" value="approve"><button class="btn">Approve</button></form>
         <form method="post" action="/admin/loans/{{.Loan.ID}}/status" onsubmit="return confirm('Reject this application?')"><input type="hidden" name="action" value="reject"><button class="inline-flex items-center rounded-lg border border-brick px-5 py-2.5 font-semibold text-brick hover:bg-brick/10">Reject</button></form>
         {{else if eq .Loan.Status "approved"}}
         <form method="post" action="/admin/loans/{{.Loan.ID}}/status" onsubmit="return confirm('Confirm that the money has been sent to the customer?')"><input type="hidden" name="action" value="disburse"><button class="btn">Mark as paid out</button></form>

@@ -28,6 +28,8 @@ type User struct {
 	Email        string
 	FullName     string
 	PasswordHash string
+	StaffNumber  int64
+	StaffSession bool
 }
 
 type Profile struct {
@@ -87,8 +89,27 @@ func (s *Store) CreateUser(ctx context.Context, email, name, hash string) (int64
 func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 	u := &User{}
 	err := s.DB.QueryRow(ctx,
-		`SELECT id, email, full_name, password_hash FROM users WHERE email=$1`, email).
-		Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash)
+		`SELECT id, email, full_name, password_hash, COALESCE(staff_number, 0) FROM users WHERE email=$1`, email).
+		Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.StaffNumber)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) CreateStaff(ctx context.Context, email, name, hash string) (id, number int64, err error) {
+	err = s.DB.QueryRow(ctx, `
+		INSERT INTO users(email, full_name, password_hash, staff_number)
+		VALUES($1,$2,$3,nextval('staff_number_seq')) RETURNING id, staff_number`,
+		email, name, hash).Scan(&id, &number)
+	return id, number, err
+}
+
+func (s *Store) UserByStaffNumber(ctx context.Context, number int64) (*User, error) {
+	u := &User{}
+	err := s.DB.QueryRow(ctx, `
+		SELECT id, email, full_name, password_hash, staff_number FROM users WHERE staff_number=$1`, number).
+		Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.StaffNumber)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -96,20 +117,28 @@ func (s *Store) UserByEmail(ctx context.Context, email string) (*User, error) {
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Duration) (string, error) {
+	return s.createSession(ctx, userID, ttl, false)
+}
+
+func (s *Store) CreateStaffSession(ctx context.Context, userID int64, ttl time.Duration) (string, error) {
+	return s.createSession(ctx, userID, ttl, true)
+}
+
+func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Duration, staff bool) (string, error) {
 	tok, hash := NewToken()
 	_, err := s.DB.Exec(ctx,
-		`INSERT INTO sessions(token_hash, user_id, expires_at) VALUES($1,$2,$3)`,
-		hash, userID, time.Now().Add(ttl))
+		`INSERT INTO sessions(token_hash, user_id, expires_at, staff) VALUES($1,$2,$3,$4)`,
+		hash, userID, time.Now().Add(ttl), staff)
 	return tok, err
 }
 
 func (s *Store) UserBySession(ctx context.Context, token string) (*User, error) {
 	u := &User{}
 	err := s.DB.QueryRow(ctx, `
-		SELECT u.id, u.email, u.full_name, u.password_hash FROM sessions s
+		SELECT u.id, u.email, u.full_name, u.password_hash, COALESCE(u.staff_number, 0), s.staff FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash=$1 AND s.expires_at > now()`, HashToken(token)).
-		Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash)
+		Scan(&u.ID, &u.Email, &u.FullName, &u.PasswordHash, &u.StaffNumber, &u.StaffSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -236,8 +265,7 @@ type LoanTerms struct {
 	TotalRepayableKES     float64
 }
 
-// CreateLoanApplication records an application as "pending". It returns ErrDuplicate if this
-// assessment was already used, or the customer already has an application waiting to be processed.
+
 func (s *Store) CreateLoanApplication(ctx context.Context, uid, assessmentID int64, amount float64, t LoanTerms) (int64, error) {
 	var id int64
 	err := s.DB.QueryRow(ctx, `
@@ -362,13 +390,16 @@ func (s *Store) RecordPayment(ctx context.Context, loanID int64, amount float64,
 	return tx.Commit(ctx)
 }
 
-// SetLoanStatus moves a loan from one status to another (for example pending to approved).
+// SetLoanStatus moves a loan from one status to another, recording who approved or rejected it.
 // It returns ErrBadTransition if the loan is not currently in the "from" status.
-func (s *Store) SetLoanStatus(ctx context.Context, id int64, from, to string) error {
+func (s *Store) SetLoanStatus(ctx context.Context, id int64, from, to string, by int64) error {
 	tag, err := s.DB.Exec(ctx, `
 		UPDATE loan_applications
-		SET status=$3::text, disbursed_at = CASE WHEN $3::text = 'disbursed' THEN now() ELSE disbursed_at END
-		WHERE id=$1 AND status=$2::text`, id, from, to)
+		SET status=$3::text,
+		    disbursed_at = CASE WHEN $3::text = 'disbursed' THEN now() ELSE disbursed_at END,
+		    decided_by   = CASE WHEN $3::text IN ('approved','rejected') THEN $4::bigint ELSE decided_by END,
+		    decided_at   = CASE WHEN $3::text IN ('approved','rejected') THEN now() ELSE decided_at END
+		WHERE id=$1 AND status=$2::text`, id, from, to, by)
 	if err != nil {
 		return err
 	}
@@ -385,23 +416,50 @@ type AdminLoan struct {
 	FullName string
 	Email    string
 	PaidKES  float64
+	// From the assessment the application was made on and the applicant's current profile,
+	// so the queue can show who is asking and how the model rated them.
+	Confidence        float64 // model's probability of repayment
+	IncomeKES         float64 // annual income; 0 if the profile is missing
+	LoanIntent        string
+	DecidedAt         *time.Time
+	DecidedByName     string
+	DecidedByStaffNum int64
 }
 
 const adminLoanSelect = `
 	SELECT l.id, l.assessment_id, l.amount_kes, l.status, l.created_at, l.annual_rate_pct, l.term_months,
 	       l.monthly_installment_kes, l.total_repayable_kes, l.disbursed_at,
 	       u.id, u.full_name, u.email,
-	       COALESCE((SELECT SUM(p.amount_kes) FROM loan_payments p WHERE p.loan_id = l.id), 0)::float8
-	FROM loan_applications l JOIN users u ON u.id = l.user_id`
+	       COALESCE((SELECT SUM(p.amount_kes) FROM loan_payments p WHERE p.loan_id = l.id), 0)::float8,
+	       a.probability, COALESCE(ap.annual_income_kes, 0)::float8, COALESCE(ap.loan_intent, ''),
+	       l.decided_at, COALESCE(d.full_name, ''), COALESCE(d.staff_number, 0)
+	FROM loan_applications l
+	JOIN users u ON u.id = l.user_id
+	JOIN assessments a ON a.id = l.assessment_id
+	LEFT JOIN applicant_profiles ap ON ap.user_id = l.user_id
+	LEFT JOIN users d ON d.id = l.decided_by`
 
 func scanAdminLoan(row pgx.Row, l *AdminLoan) error {
 	return row.Scan(&l.ID, &l.AssessmentID, &l.AmountKES, &l.Status, &l.CreatedAt, &l.AnnualRatePct, &l.TermMonths,
-		&l.MonthlyInstallmentKES, &l.TotalRepayableKES, &l.DisbursedAt, &l.UserID, &l.FullName, &l.Email, &l.PaidKES)
+		&l.MonthlyInstallmentKES, &l.TotalRepayableKES, &l.DisbursedAt, &l.UserID, &l.FullName, &l.Email, &l.PaidKES,
+		&l.Confidence, &l.IncomeKES, &l.LoanIntent, &l.DecidedAt, &l.DecidedByName, &l.DecidedByStaffNum)
 }
 
-// AdminListLoans returns the most recent applications from all customers, newest first.
-func (s *Store) AdminListLoans(ctx context.Context) ([]AdminLoan, error) {
-	rows, err := s.DB.Query(ctx, adminLoanSelect+` ORDER BY l.id DESC LIMIT 200`)
+// LoanStatuses are the values loan_applications.status can take, in the order staff work through them.
+var LoanStatuses = []string{"pending", "approved", "disbursed", "rejected", "cancelled"}
+
+// AdminListLoans returns up to 200 applications from all customers. An empty status means every status.
+// The pending queue is oldest first so nobody waits longest; everything else is newest first.
+func (s *Store) AdminListLoans(ctx context.Context, status string) ([]AdminLoan, error) {
+	q, args, order := adminLoanSelect, []any{}, " ORDER BY l.id DESC LIMIT 200"
+	if status != "" {
+		q += " WHERE l.status = $1"
+		args = append(args, status)
+		if status == "pending" {
+			order = " ORDER BY l.id ASC LIMIT 200"
+		}
+	}
+	rows, err := s.DB.Query(ctx, q+order, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +473,53 @@ func (s *Store) AdminListLoans(ctx context.Context) ([]AdminLoan, error) {
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// StatusTotal is how many applications are in a status and how much they add up to.
+type StatusTotal struct {
+	Count     int
+	AmountKES float64
+}
+
+// AdminStatusTotals counts every application by status (statuses with none are absent from the map).
+func (s *Store) AdminStatusTotals(ctx context.Context) (map[string]StatusTotal, error) {
+	rows, err := s.DB.Query(ctx, `
+		SELECT status, COUNT(*), COALESCE(SUM(amount_kes), 0)::float8 FROM loan_applications GROUP BY status`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]StatusTotal{}
+	for rows.Next() {
+		var st string
+		var t StatusTotal
+		if err := rows.Scan(&st, &t.Count, &t.AmountKES); err != nil {
+			return nil, err
+		}
+		out[st] = t
+	}
+	return out, rows.Err()
+}
+
+// AdminProfile is an applicant's details together with when they last changed them.
+type AdminProfile struct {
+	Profile
+	UpdatedAt time.Time
+}
+
+// AdminApplicantProfile returns any customer's profile. Only call it for signed-in staff.
+func (s *Store) AdminApplicantProfile(ctx context.Context, uid int64) (*AdminProfile, error) {
+	p := &AdminProfile{}
+	err := s.DB.QueryRow(ctx, `
+		SELECT age, annual_income_kes, home_ownership, employment_years, loan_intent,
+		       requested_amount_kes, default_on_file, credit_history_years, updated_at
+		FROM applicant_profiles WHERE user_id=$1`, uid).
+		Scan(&p.Age, &p.AnnualIncomeKES, &p.HomeOwnership, &p.EmploymentYears, &p.LoanIntent,
+			&p.RequestedAmountKES, &p.DefaultOnFile, &p.CreditHistoryYears, &p.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return p, err
 }
 
 // AdminLoanByID returns any customer's application. Only call it for signed-in staff.

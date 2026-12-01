@@ -12,6 +12,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,26 +38,27 @@ var intentLabels = map[string]string{
 	"VENTURE": "Business", "HOMEIMPROVEMENT": "Home improvement", "DEBTCONSOLIDATION": "Debt consolidation",
 }
 
+var ownershipLabels = map[string]string{"RENT": "Renting", "OWN": "Owns home", "MORTGAGE": "Mortgage", "OTHER": "Other"}
+
 var homeOwnership = map[string]bool{"RENT": true, "OWN": true, "MORTGAGE": true, "OTHER": true}
 
 type Deps struct {
-	Store        *store.Store
-	Mail         *mailer.Mailer
-	ML           *ml.Client
-	Pricing      pricing.Config // zero value means: read PRICING_* environment variables
-	BaseURL      string
-	SecureCookie bool
-	Issuer       string // name printed on invoices; defaults to COMPANY_NAME, then "Kopa Check"
-	// AdminEmails are the staff who can approve loans and record payments; defaults to ADMIN_EMAILS (comma-separated).
-	AdminEmails []string
+	Store                 *store.Store
+	Mail                  *mailer.Mailer
+	ML                    *ml.Client
+	Pricing               pricing.Config // zero value means: read PRICING_* environment variables
+	BaseURL               string
+	SecureCookie          bool
+	Issuer                string // name printed on invoices; defaults to COMPANY_NAME, then "Kopa Check"
+	AdminRegistrationCode string
 	// PaymentInstructions is shown to customers with an active loan, e.g. "Pay by M-Pesa Paybill 123456, account LN-000001".
 	PaymentInstructions string
 }
 
 type Server struct {
 	Deps
-	tpl    map[string]*template.Template
-	admins map[string]bool
+	tpl     map[string]*template.Template
+	limiter *limiter
 }
 
 func kes(v float64) string {
@@ -81,31 +83,34 @@ func New(d Deps) *Server {
 	if d.Issuer == "" {
 		d.Issuer = "Kopa Check"
 	}
-	if len(d.AdminEmails) == 0 {
-		d.AdminEmails = strings.Split(os.Getenv("ADMIN_EMAILS"), ",")
-	}
 	if d.PaymentInstructions == "" {
 		d.PaymentInstructions = os.Getenv("PAYMENT_INSTRUCTIONS")
 	}
-	s := &Server{Deps: d, tpl: map[string]*template.Template{}, admins: map[string]bool{}}
-	for _, e := range d.AdminEmails {
-		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
-			s.admins[e] = true
-		}
+	if d.AdminRegistrationCode == "" {
+		d.AdminRegistrationCode = strings.TrimSpace(os.Getenv("ADMIN_REGISTRATION_CODE"))
 	}
+	s := &Server{Deps: d, tpl: map[string]*template.Template{},
+		limiter: newLimiter(5, 15*time.Minute)}
 	funcs := template.FuncMap{
-		"kes":     kes,
-		"percent": func(f float64) string { return fmt.Sprintf("%.0f%%", f*100) },
-		"date":    func(t time.Time) string { return t.Format("2 Jan 2006, 15:04") },
-		"monthly": func(annual float64) float64 { return annual / 12 },
-		"day":     func(t time.Time) string { return t.Format("2 Jan 2006") },
-		"isStaff": func(u *store.User) bool { return s.isStaff(u) },
-		"ref":     func(id int64) string { return fmt.Sprintf("LN-%06d", id) },
+		"kes":      kes,
+		"percent":  func(f float64) string { return fmt.Sprintf("%.0f%%", f*100) },
+		"date":     func(t time.Time) string { return t.Format("2 Jan 2006, 15:04") },
+		"monthly":  func(annual float64) float64 { return annual / 12 },
+		"day":      func(t time.Time) string { return t.Format("2 Jan 2006") },
+		"isStaff":  func(u *store.User) bool { return s.isStaff(u) },
+		"ref":      func(id int64) string { return fmt.Sprintf("LN-%06d", id) },
+		"staffref": staffRef,
 		"months": func(n int) string {
 			if n == 1 {
 				return "1 month"
 			}
 			return fmt.Sprintf("%d months", n)
+		},
+		"ownership": func(k string) string {
+			if v, ok := ownershipLabels[k]; ok {
+				return v
+			}
+			return k
 		},
 		"intent": func(k string) string {
 			if v, ok := intentLabels[k]; ok {
@@ -114,7 +119,7 @@ func New(d Deps) *Server {
 			return k
 		},
 	}
-	for _, page := range []string{"login", "register", "forgot", "reset", "dashboard", "profile", "invoice", "admin_loans", "admin_loan"} {
+	for _, page := range []string{"login", "register", "forgot", "reset", "dashboard", "profile", "invoice", "admin_loans", "admin_loan", "admin_login", "admin_register"} {
 		s.tpl[page] = template.Must(template.New("base").Funcs(funcs).
 			ParseFS(frontend.FS, "templates/base.html", "templates/"+page+".html"))
 	}
@@ -142,6 +147,16 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /invoice", s.auth(s.invoicePage))
 	mux.HandleFunc("GET /invoice/{id}", s.auth(s.invoicePage))
 	mux.HandleFunc("GET /statement/{id}", s.auth(s.statementPDF))
+	mux.HandleFunc("GET /admin/login", s.adminLoginForm)
+	mux.HandleFunc("POST /admin/login", s.adminLogin)
+	mux.HandleFunc("GET /admin/register", s.adminRegisterForm)
+	mux.HandleFunc("POST /admin/register", s.adminRegister)
+	// The obvious addresses for the staff area all lead to the loan queue. Non-staff still get a 404.
+	for _, path := range []string{"GET /admin", "GET /admin/{$}", "GET /admin/dashboard"} {
+		mux.HandleFunc(path, s.staff(func(w http.ResponseWriter, r *http.Request, _ *store.User) {
+			http.Redirect(w, r, "/admin/loans", http.StatusSeeOther)
+		}))
+	}
 	mux.HandleFunc("GET /admin/loans", s.staff(s.adminLoans))
 	mux.HandleFunc("GET /admin/loans/{id}", s.staff(s.adminLoan))
 	mux.HandleFunc("POST /admin/loans/{id}/status", s.staff(s.adminStatus))
@@ -192,7 +207,17 @@ func (s *Server) auth(next func(http.ResponseWriter, *http.Request, *store.User)
 }
 
 func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, uid int64) error {
-	tok, err := s.Store.CreateSession(ctx, uid, sessionTTL)
+	return s.openSession(ctx, w, uid, false)
+}
+
+func (s *Server) openSession(ctx context.Context, w http.ResponseWriter, uid int64, staff bool) error {
+	var tok string
+	var err error
+	if staff {
+		tok, err = s.Store.CreateStaffSession(ctx, uid, sessionTTL)
+	} else {
+		tok, err = s.Store.CreateSession(ctx, uid, sessionTTL)
+	}
 	if err != nil {
 		return err
 	}
@@ -277,11 +302,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	back := "/login"
+	if u := s.currentUser(r); u != nil && u.StaffSession {
+		back = "/admin/login"
+	}
 	if c, err := r.Cookie(cookieName); err == nil {
 		_ = s.Store.DeleteSession(r.Context(), c.Value)
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
-	http.Redirect(w, r, "/login?info=You+have+been+logged+out.", http.StatusSeeOther)
+	http.Redirect(w, r, back+"?info=You+have+been+logged+out.", http.StatusSeeOther)
 }
 
 // ---------- password reset ----------
@@ -489,26 +518,71 @@ func (s *Server) statementPDF(w http.ResponseWriter, r *http.Request, u *store.U
 
 // ---------- staff: approve loans, record payments ----------
 
-func (s *Server) isStaff(u *store.User) bool { return u != nil && s.admins[strings.ToLower(u.Email)] }
+func (s *Server) isStaff(u *store.User) bool {
+	return u != nil && u.StaffNumber > 0 && u.StaffSession
+}
 
-// staff wraps a handler so only signed-in staff can reach it. Everyone else gets "not found".
 func (s *Server) staff(next func(http.ResponseWriter, *http.Request, *store.User)) http.HandlerFunc {
-	return s.auth(func(w http.ResponseWriter, r *http.Request, u *store.User) {
-		if !s.isStaff(u) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u := s.currentUser(r)
+		switch {
+		case u == nil:
+			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+		case s.isStaff(u):
+			next(w, r, u)
+		case u.StaffNumber > 0:
+			http.Redirect(w, r, "/admin/login?info=Sign+in+with+your+staff+number+to+use+the+staff+pages.", http.StatusSeeOther)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		next(w, r, u)
-	})
+	}
+}
+
+// queueTab is one status filter on the staff queue, with how many applications are in it.
+type queueTab struct {
+	Key, Label string
+	Count      int
+	AmountKES  float64
+	Active     bool
 }
 
 func (s *Server) adminLoans(w http.ResponseWriter, r *http.Request, u *store.User) {
-	loans, err := s.Store.AdminListLoans(r.Context())
+	ctx := r.Context()
+	// The queue opens on what needs a decision. "all" shows everything.
+	status := r.URL.Query().Get("status")
+	if status == "" {
+		status = "pending"
+	}
+	filter := status
+	switch {
+	case status == "all":
+		filter = ""
+	case !slices.Contains(store.LoanStatuses, status):
+		http.NotFound(w, r)
+		return
+	}
+	loans, err := s.Store.AdminListLoans(ctx, filter)
 	if err != nil {
 		log.Printf("admin list: %v", err)
 		http.Error(w, "Something went wrong", http.StatusInternalServerError)
 		return
 	}
+	totals, err := s.Store.AdminStatusTotals(ctx)
+	if err != nil {
+		log.Printf("admin totals: %v", err)
+		http.Error(w, "Something went wrong", http.StatusInternalServerError)
+		return
+	}
+	tabs := make([]queueTab, 0, len(store.LoanStatuses)+1)
+	var all store.StatusTotal
+	for _, k := range store.LoanStatuses {
+		t := totals[k]
+		all.Count += t.Count
+		all.AmountKES += t.AmountKES
+		tabs = append(tabs, queueTab{Key: k, Label: strings.ToUpper(k[:1]) + k[1:], Count: t.Count, AmountKES: t.AmountKES, Active: k == status})
+	}
+	tabs = append(tabs, queueTab{Key: "all", Label: "All", Count: all.Count, AmountKES: all.AmountKES, Active: status == "all"})
+
 	type row struct {
 		store.AdminLoan
 		OutstandingKES float64
@@ -528,21 +602,53 @@ func (s *Server) adminLoans(w http.ResponseWriter, r *http.Request, u *store.Use
 		}
 		rows = append(rows, rw)
 	}
-	s.render(w, "admin_loans", map[string]any{"User": u, "Loans": rows}, 200)
+	s.render(w, "admin_loans", map[string]any{"User": u, "Loans": rows, "Tabs": tabs, "Status": status}, 200)
+}
+
+// applicantReview is the applicant's side of the story shown next to the approve button.
+type applicantReview struct {
+	Profile           *store.AdminProfile // nil if the applicant has no profile saved
+	Assessment        *store.Assessment   // nil if it can't be found
+	MonthlyIncomeKES  float64
+	LoanShareOfIncome float64 // loan amount / annual income
+	InstallmentShare  float64 // monthly instalment / monthly income
+	// ProfileChanged is true when the applicant edited their details after the model scored them,
+	// so the figures below may not be the ones the model saw.
+	ProfileChanged bool
+}
+
+func buildReview(l *store.AdminLoan, prof *store.AdminProfile, a *store.Assessment) applicantReview {
+	rv := applicantReview{Profile: prof, Assessment: a}
+	if prof == nil {
+		return rv
+	}
+	rv.MonthlyIncomeKES = prof.AnnualIncomeKES / 12
+	if prof.AnnualIncomeKES > 0 {
+		rv.LoanShareOfIncome = l.AmountKES / prof.AnnualIncomeKES
+	}
+	if rv.MonthlyIncomeKES > 0 {
+		rv.InstallmentShare = l.MonthlyInstallmentKES / rv.MonthlyIncomeKES
+	}
+	rv.ProfileChanged = a != nil && prof.UpdatedAt.After(a.CreatedAt)
+	return rv
 }
 
 func (s *Server) adminLoan(w http.ResponseWriter, r *http.Request, u *store.User) {
+	ctx := r.Context()
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	l, err := s.Store.AdminLoanByID(r.Context(), id)
+	l, err := s.Store.AdminLoanByID(ctx, id)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	pays, _ := s.Store.ListPayments(r.Context(), id)
+	pays, _ := s.Store.ListPayments(ctx, id)
+	// A missing profile or assessment shouldn't stop staff opening the loan; the page says what is missing.
+	prof, _ := s.Store.AdminApplicantProfile(ctx, l.UserID)
+	assess, _ := s.Store.AssessmentByID(ctx, l.UserID, l.AssessmentID)
 	type method struct{ Key, Label string }
 	var methods []method
 	for _, k := range statement.MethodOrder {
@@ -550,10 +656,13 @@ func (s *Server) adminLoan(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 	s.render(w, "admin_loan", map[string]any{
 		"User": u, "Loan": l, "Methods": methods,
+		"Review":  buildReview(l, prof, assess),
 		"Invoice": statement.Build(s.inputFor(l.FullName, l.Email, &l.LoanApplication, pays)),
 		"Info":    r.URL.Query().Get("info"), "Error": r.URL.Query().Get("error"),
 	}, 200)
 }
+
+const ownLoanMessage = "You can't act on your own loan application. Another staff member needs to do it."
 
 func adminBack(w http.ResponseWriter, r *http.Request, id int64, kind, msg string) {
 	http.Redirect(w, r, fmt.Sprintf("/admin/loans/%d?%s=%s", id, kind, url.QueryEscape(msg)), http.StatusSeeOther)
@@ -577,7 +686,16 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request, u *store.Us
 		adminBack(w, r, id, "error", "Unknown action.")
 		return
 	}
-	if err := s.Store.SetLoanStatus(r.Context(), id, act.From, act.To); err != nil {
+	l, err := s.Store.AdminLoanByID(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if l.UserID == u.ID {
+		adminBack(w, r, id, "error", ownLoanMessage)
+		return
+	}
+	if err := s.Store.SetLoanStatus(r.Context(), id, act.From, act.To, u.ID); err != nil {
 		if errors.Is(err, store.ErrBadTransition) {
 			adminBack(w, r, id, "error", "This loan is no longer in the right state for that change.")
 			return
@@ -586,7 +704,7 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request, u *store.Us
 		adminBack(w, r, id, "error", "Something went wrong. Please try again.")
 		return
 	}
-	log.Printf("staff %s: loan %d %s -> %s", u.Email, id, act.From, act.To)
+	log.Printf("staff %s: loan %d %s -> %s", staffLabel(u), id, act.From, act.To)
 	adminBack(w, r, id, "info", act.Done)
 }
 
@@ -600,6 +718,10 @@ func (s *Server) adminPayment(w http.ResponseWriter, r *http.Request, u *store.U
 	l, err := s.Store.AdminLoanByID(ctx, id)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if l.UserID == u.ID {
+		adminBack(w, r, id, "error", ownLoanMessage)
 		return
 	}
 	inv := statement.Build(s.inputFor(l.FullName, l.Email, &l.LoanApplication, nil))
@@ -647,7 +769,7 @@ func (s *Server) adminPayment(w http.ResponseWriter, r *http.Request, u *store.U
 	var over *store.OverpayError
 	switch {
 	case err == nil:
-		log.Printf("staff %s: recorded KES %.0f on loan %d (%s %s)", u.Email, amount, id, method, ref)
+		log.Printf("staff %s: recorded KES %.0f on loan %d (%s %s)", staffLabel(u), amount, id, method, ref)
 		adminBack(w, r, id, "info", "Payment recorded.")
 	case errors.Is(err, store.ErrNotDisbursed):
 		adminBack(w, r, id, "error", "Payments can only be recorded after the loan has been paid out.")

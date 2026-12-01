@@ -73,3 +73,9 @@ CREATE TABLE IF NOT EXISTS loan_payments (
 -- The same M-Pesa/bank reference can only be recorded once.
 CREATE UNIQUE INDEX IF NOT EXISTS loan_payments_reference_once ON loan_payments(reference) WHERE reference <> '';
 CREATE INDEX IF NOT EXISTS loan_payments_loan ON loan_payments(loan_id);
+
+CREATE SEQUENCE IF NOT EXISTS staff_number_seq START 1001;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_number BIGINT UNIQUE;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS staff BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS decided_by BIGINT REFERENCES users(id);
+ALTER TABLE loan_applications ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
