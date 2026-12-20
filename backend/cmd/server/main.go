@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"github.com/joho/godotenv"
 
 	"loanscore/backend/internal/handlers"
 	"loanscore/backend/internal/mailer"
