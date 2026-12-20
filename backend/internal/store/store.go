@@ -35,11 +35,11 @@ type User struct {
 type Profile struct {
 	Age                int
 	AnnualIncomeKES    float64
-	HomeOwnership      string // RENT, OWN, MORTGAGE, OTHER
+	HomeOwnership      string
 	EmploymentYears    float64
-	LoanIntent         string // PERSONAL, EDUCATION, MEDICAL, VENTURE, HOMEIMPROVEMENT, DEBTCONSOLIDATION
+	LoanIntent         string
 	RequestedAmountKES float64
-	DefaultOnFile      string // Y or N
+	DefaultOnFile      string
 	CreditHistoryYears int
 }
 
@@ -65,7 +65,6 @@ func New(ctx context.Context, url string) (*Store, error) {
 	return &Store{DB: pool}, nil
 }
 
-// NewToken returns a random token (sent to the client) and its SHA-256 hash (stored).
 func NewToken() (token, hash string) {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
@@ -158,7 +157,6 @@ func (s *Store) CreateResetToken(ctx context.Context, userID int64) (string, err
 	return tok, err
 }
 
-// ConsumeResetToken validates a one-time token, sets the new password and signs out all sessions.
 func (s *Store) ConsumeResetToken(ctx context.Context, token, newHash string) error {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -231,7 +229,6 @@ func (s *Store) LatestAssessment(ctx context.Context, uid int64) (*Assessment, e
 	return a, err
 }
 
-// AssessmentByID returns an assessment only if it belongs to the given user.
 func (s *Store) AssessmentByID(ctx context.Context, uid, id int64) (*Assessment, error) {
 	a := &Assessment{}
 	err := s.DB.QueryRow(ctx, `
@@ -250,21 +247,19 @@ type LoanApplication struct {
 	AmountKES             float64
 	Status                string // pending, approved, rejected, disbursed, cancelled
 	CreatedAt             time.Time
-	AnnualRatePct         float64 // 0 on applications made before pricing existed
+	AnnualRatePct         float64
 	TermMonths            int
 	MonthlyInstallmentKES float64
 	TotalRepayableKES     float64
-	DisbursedAt           *time.Time // set when the loan is paid out
+	DisbursedAt           *time.Time
 }
 
-// LoanTerms are the repayment terms that were shown to the customer when they applied.
 type LoanTerms struct {
 	AnnualRatePct         float64
 	Months                int
 	MonthlyInstallmentKES float64
 	TotalRepayableKES     float64
 }
-
 
 func (s *Store) CreateLoanApplication(ctx context.Context, uid, assessmentID int64, amount float64, t LoanTerms) (int64, error) {
 	var id int64
@@ -294,7 +289,6 @@ func (s *Store) LatestLoanApplication(ctx context.Context, uid int64) (*LoanAppl
 	return l, err
 }
 
-// LoanApplicationByID returns one of this customer's applications. Other customers' applications are never returned.
 func (s *Store) LoanApplicationByID(ctx context.Context, uid, id int64) (*LoanApplication, error) {
 	l := &LoanApplication{}
 	err := s.DB.QueryRow(ctx, `
@@ -314,7 +308,6 @@ var (
 	ErrBadTransition = errors.New("loan is not in the right state for that change")
 )
 
-// OverpayError means a payment is larger than what is still owed.
 type OverpayError struct{ OutstandingKES float64 }
 
 func (e *OverpayError) Error() string {
@@ -329,7 +322,6 @@ type Payment struct {
 	PaidAt    time.Time
 }
 
-// ListPayments returns the payments recorded against a loan, oldest first.
 func (s *Store) ListPayments(ctx context.Context, loanID int64) ([]Payment, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT id, amount_kes, method, reference, paid_at FROM loan_payments
@@ -349,9 +341,6 @@ func (s *Store) ListPayments(ctx context.Context, loanID int64) ([]Payment, erro
 	return out, rows.Err()
 }
 
-// RecordPayment saves a payment against a paid-out loan. maxTotalKES is the total the customer owes
-// (the whole schedule); a payment that would take the total paid above it is refused. A reference
-// that was already recorded returns ErrDuplicate.
 func (s *Store) RecordPayment(ctx context.Context, loanID int64, amount float64, method, reference string,
 	paidAt time.Time, by int64, maxTotalKES float64) error {
 	tx, err := s.DB.Begin(ctx)
@@ -390,8 +379,6 @@ func (s *Store) RecordPayment(ctx context.Context, loanID int64, amount float64,
 	return tx.Commit(ctx)
 }
 
-// SetLoanStatus moves a loan from one status to another, recording who approved or rejected it.
-// It returns ErrBadTransition if the loan is not currently in the "from" status.
 func (s *Store) SetLoanStatus(ctx context.Context, id int64, from, to string, by int64) error {
 	tag, err := s.DB.Exec(ctx, `
 		UPDATE loan_applications
@@ -409,17 +396,14 @@ func (s *Store) SetLoanStatus(ctx context.Context, id int64, from, to string, by
 	return nil
 }
 
-// AdminLoan is a loan application together with its customer and how much has been paid.
 type AdminLoan struct {
 	LoanApplication
-	UserID   int64
-	FullName string
-	Email    string
-	PaidKES  float64
-	// From the assessment the application was made on and the applicant's current profile,
-	// so the queue can show who is asking and how the model rated them.
-	Confidence        float64 // model's probability of repayment
-	IncomeKES         float64 // annual income; 0 if the profile is missing
+	UserID            int64
+	FullName          string
+	Email             string
+	PaidKES           float64
+	Confidence        float64
+	IncomeKES         float64
 	LoanIntent        string
 	DecidedAt         *time.Time
 	DecidedByName     string
@@ -445,11 +429,8 @@ func scanAdminLoan(row pgx.Row, l *AdminLoan) error {
 		&l.Confidence, &l.IncomeKES, &l.LoanIntent, &l.DecidedAt, &l.DecidedByName, &l.DecidedByStaffNum)
 }
 
-// LoanStatuses are the values loan_applications.status can take, in the order staff work through them.
 var LoanStatuses = []string{"pending", "approved", "disbursed", "rejected", "cancelled"}
 
-// AdminListLoans returns up to 200 applications from all customers. An empty status means every status.
-// The pending queue is oldest first so nobody waits longest; everything else is newest first.
 func (s *Store) AdminListLoans(ctx context.Context, status string) ([]AdminLoan, error) {
 	q, args, order := adminLoanSelect, []any{}, " ORDER BY l.id DESC LIMIT 200"
 	if status != "" {
@@ -475,13 +456,11 @@ func (s *Store) AdminListLoans(ctx context.Context, status string) ([]AdminLoan,
 	return out, rows.Err()
 }
 
-// StatusTotal is how many applications are in a status and how much they add up to.
 type StatusTotal struct {
 	Count     int
 	AmountKES float64
 }
 
-// AdminStatusTotals counts every application by status (statuses with none are absent from the map).
 func (s *Store) AdminStatusTotals(ctx context.Context) (map[string]StatusTotal, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT status, COUNT(*), COALESCE(SUM(amount_kes), 0)::float8 FROM loan_applications GROUP BY status`)
@@ -501,13 +480,11 @@ func (s *Store) AdminStatusTotals(ctx context.Context) (map[string]StatusTotal, 
 	return out, rows.Err()
 }
 
-// AdminProfile is an applicant's details together with when they last changed them.
 type AdminProfile struct {
 	Profile
 	UpdatedAt time.Time
 }
 
-// AdminApplicantProfile returns any customer's profile. Only call it for signed-in staff.
 func (s *Store) AdminApplicantProfile(ctx context.Context, uid int64) (*AdminProfile, error) {
 	p := &AdminProfile{}
 	err := s.DB.QueryRow(ctx, `
@@ -522,7 +499,6 @@ func (s *Store) AdminApplicantProfile(ctx context.Context, uid int64) (*AdminPro
 	return p, err
 }
 
-// AdminLoanByID returns any customer's application. Only call it for signed-in staff.
 func (s *Store) AdminLoanByID(ctx context.Context, id int64) (*AdminLoan, error) {
 	l := &AdminLoan{}
 	err := scanAdminLoan(s.DB.QueryRow(ctx, adminLoanSelect+` WHERE l.id=$1`, id), l)
@@ -532,7 +508,6 @@ func (s *Store) AdminLoanByID(ctx context.Context, id int64) (*AdminLoan, error)
 	return l, err
 }
 
-// ListLoanApplications returns all of a customer's applications, newest first.
 func (s *Store) ListLoanApplications(ctx context.Context, uid int64) ([]LoanApplication, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT id, assessment_id, amount_kes, status, created_at, annual_rate_pct, term_months,

@@ -7,7 +7,6 @@ import (
 
 type Mailer struct{ Host, Port, User, Pass, From string }
 
-// Send emails via SMTP. With no SMTP_HOST set, it logs the message instead (development).
 func (m *Mailer) Send(to, subject, body string) error {
 	if m.Host == "" {
 		log.Printf("[mail:dev] to=%s subject=%q\n%s", to, subject, body)

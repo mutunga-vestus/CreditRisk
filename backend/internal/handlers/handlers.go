@@ -46,13 +46,12 @@ type Deps struct {
 	Store                 *store.Store
 	Mail                  *mailer.Mailer
 	ML                    *ml.Client
-	Pricing               pricing.Config // zero value means: read PRICING_* environment variables
+	Pricing               pricing.Config
 	BaseURL               string
 	SecureCookie          bool
-	Issuer                string // name printed on invoices; defaults to COMPANY_NAME, then "Kopa Check"
+	Issuer                string
 	AdminRegistrationCode string
-	// PaymentInstructions is shown to customers with an active loan, e.g. "Pay by M-Pesa Paybill 123456, account LN-000001".
-	PaymentInstructions string
+	PaymentInstructions   string
 }
 
 type Server struct {
@@ -151,7 +150,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /admin/login", s.adminLogin)
 	mux.HandleFunc("GET /admin/register", s.adminRegisterForm)
 	mux.HandleFunc("POST /admin/register", s.adminRegister)
-	// The obvious addresses for the staff area all lead to the loan queue. Non-staff still get a 404.
+
 	for _, path := range []string{"GET /admin", "GET /admin/{$}", "GET /admin/dashboard"} {
 		mux.HandleFunc(path, s.staff(func(w http.ResponseWriter, r *http.Request, _ *store.User) {
 			http.Redirect(w, r, "/admin/loans", http.StatusSeeOther)
@@ -172,8 +171,6 @@ func securityHeaders(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-
-// ---------- helpers ----------
 
 func (s *Server) render(w http.ResponseWriter, page string, data map[string]any, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -230,8 +227,6 @@ func (s *Server) openSession(ctx context.Context, w http.ResponseWriter, uid int
 }
 
 func validPassword(p string) bool { return len(p) >= 8 && len(p) <= 72 }
-
-// ---------- auth pages ----------
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	if s.currentUser(r) != nil {
@@ -313,8 +308,6 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, back+"?info=You+have+been+logged+out.", http.StatusSeeOther)
 }
 
-// ---------- password reset ----------
-
 func (s *Server) forgotForm(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "forgot", map[string]any{}, 200)
 }
@@ -333,7 +326,7 @@ func (s *Server) forgot(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 	}
-	// Same response whether or not the account exists, so emails can't be probed.
+
 	s.render(w, "forgot", map[string]any{"Sent": true}, 200)
 }
 
@@ -355,9 +348,6 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login?info=Password+updated.+Log+in+with+your+new+password.", http.StatusSeeOther)
 }
 
-// ---------- profile + assessment ----------
-
-// dashboardData gathers everything the dashboard page shows for one customer.
 func (s *Server) dashboardData(ctx context.Context, u *store.User) map[string]any {
 	data := map[string]any{"User": u}
 	var prof *store.Profile
@@ -370,7 +360,7 @@ func (s *Server) dashboardData(ctx context.Context, u *store.User) map[string]an
 	if a, err := s.Store.LatestAssessment(ctx, u.ID); err == nil {
 		data["Assessment"] = a
 		latest = a
-		if a.Approved && prof != nil { // show the repayment terms for the full qualifying amount
+		if a.Approved && prof != nil {
 			if t, err := s.Pricing.Quote(a.AmountKES, a.Probability, prof.AnnualIncomeKES/12); err != nil {
 				data["TermsError"] = priceMessage(err)
 			} else {
@@ -388,9 +378,6 @@ func (s *Server) dashboardData(ctx context.Context, u *store.User) map[string]an
 	return data
 }
 
-// showLoanCard says whether the dashboard's main card should describe the loan (approved, active or just repaid)
-// instead of the eligibility check. Once a loan is repaid, the card gives way to the eligibility check as soon as the
-// customer runs an assessment after the final payment, so they can borrow again.
 func showLoanCard(l *store.LoanApplication, inv *statement.Invoice, latest *store.Assessment) bool {
 	switch l.Status {
 	case "approved":
@@ -424,8 +411,6 @@ func (s *Server) inputFor(name, email string, l *store.LoanApplication, pays []s
 	return in
 }
 
-// invoiceFor builds the loan invoice for an application, or nil if there is nothing to invoice
-// (no repayment terms saved, or the application was rejected or cancelled).
 func (s *Server) invoiceFor(ctx context.Context, name, email string, l *store.LoanApplication) *statement.Invoice {
 	if l.Status == "rejected" || l.Status == "cancelled" {
 		return nil
@@ -437,12 +422,10 @@ func (s *Server) invoiceFor(ctx context.Context, name, email string, l *store.Lo
 	return statement.Build(s.inputFor(name, email, l, pays))
 }
 
-// invoiceable reports whether an application has an invoice to show.
 func invoiceable(l *store.LoanApplication) bool {
 	return l.TermMonths > 0 && l.Status != "rejected" && l.Status != "cancelled"
 }
 
-// invoicePage shows one loan invoice in the browser: the one asked for in the address, or the newest one.
 func (s *Server) invoicePage(w http.ResponseWriter, r *http.Request, u *store.User) {
 	ctx := r.Context()
 	loans, err := s.Store.ListLoanApplications(ctx, u.ID)
@@ -464,7 +447,7 @@ func (s *Server) invoicePage(w http.ResponseWriter, r *http.Request, u *store.Us
 			http.NotFound(w, r)
 			return
 		}
-		for i := range list { // only this customer's own invoices are in the list
+		for i := range list {
 			if list[i].ID == id {
 				chosen = &list[i]
 			}
@@ -486,14 +469,13 @@ func (s *Server) invoicePage(w http.ResponseWriter, r *http.Request, u *store.Us
 	s.render(w, "invoice", data, 200)
 }
 
-// statementPDF sends the invoice for one of the signed-in customer's applications as a PDF download.
 func (s *Server) statementPDF(w http.ResponseWriter, r *http.Request, u *store.User) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	l, err := s.Store.LoanApplicationByID(r.Context(), u.ID, id) // someone else's application looks like "not found"
+	l, err := s.Store.LoanApplicationByID(r.Context(), u.ID, id)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -516,8 +498,6 @@ func (s *Server) statementPDF(w http.ResponseWriter, r *http.Request, u *store.U
 	_, _ = w.Write(pdf)
 }
 
-// ---------- staff: approve loans, record payments ----------
-
 func (s *Server) isStaff(u *store.User) bool {
 	return u != nil && u.StaffNumber > 0 && u.StaffSession
 }
@@ -538,7 +518,6 @@ func (s *Server) staff(next func(http.ResponseWriter, *http.Request, *store.User
 	}
 }
 
-// queueTab is one status filter on the staff queue, with how many applications are in it.
 type queueTab struct {
 	Key, Label string
 	Count      int
@@ -548,7 +527,6 @@ type queueTab struct {
 
 func (s *Server) adminLoans(w http.ResponseWriter, r *http.Request, u *store.User) {
 	ctx := r.Context()
-	// The queue opens on what needs a decision. "all" shows everything.
 	status := r.URL.Query().Get("status")
 	if status == "" {
 		status = "pending"
@@ -605,16 +583,13 @@ func (s *Server) adminLoans(w http.ResponseWriter, r *http.Request, u *store.Use
 	s.render(w, "admin_loans", map[string]any{"User": u, "Loans": rows, "Tabs": tabs, "Status": status}, 200)
 }
 
-// applicantReview is the applicant's side of the story shown next to the approve button.
 type applicantReview struct {
-	Profile           *store.AdminProfile // nil if the applicant has no profile saved
-	Assessment        *store.Assessment   // nil if it can't be found
+	Profile           *store.AdminProfile
+	Assessment        *store.Assessment
 	MonthlyIncomeKES  float64
-	LoanShareOfIncome float64 // loan amount / annual income
-	InstallmentShare  float64 // monthly instalment / monthly income
-	// ProfileChanged is true when the applicant edited their details after the model scored them,
-	// so the figures below may not be the ones the model saw.
-	ProfileChanged bool
+	LoanShareOfIncome float64
+	InstallmentShare  float64
+	ProfileChanged    bool
 }
 
 func buildReview(l *store.AdminLoan, prof *store.AdminProfile, a *store.Assessment) applicantReview {
@@ -646,7 +621,6 @@ func (s *Server) adminLoan(w http.ResponseWriter, r *http.Request, u *store.User
 		return
 	}
 	pays, _ := s.Store.ListPayments(ctx, id)
-	// A missing profile or assessment shouldn't stop staff opening the loan; the page says what is missing.
 	prof, _ := s.Store.AdminApplicantProfile(ctx, l.UserID)
 	assess, _ := s.Store.AssessmentByID(ctx, l.UserID, l.AssessmentID)
 	type method struct{ Key, Label string }
@@ -863,11 +837,8 @@ func (s *Server) assess(w http.ResponseWriter, r *http.Request, u *store.User) {
 	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
 }
 
-// minApplyKES is the smallest loan a customer can apply for (unless their qualifying amount is lower).
 const minApplyKES = 1000.0
 
-// apply turns an approved assessment into a loan application. Everything is re-checked on the server:
-// the form only suggests an amount, it never decides what the customer is allowed to borrow.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, u *store.User) {
 	ctx := r.Context()
 	fail := func(msg string, status int) {
@@ -901,7 +872,6 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, u *store.User) {
 		fail("Add your details before you apply.", http.StatusUnprocessableEntity)
 		return
 	}
-	// The repayment terms are worked out here, on the server, from the amount being applied for.
 	t, err := s.Pricing.Quote(amount, a.Probability, prof.AnnualIncomeKES/12)
 	if err != nil {
 		fail(priceMessage(err), http.StatusUnprocessableEntity)
@@ -912,7 +882,6 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, u *store.User) {
 		MonthlyInstallmentKES: t.MonthlyInstallmentKES, TotalRepayableKES: t.TotalRepayableKES}
 	if _, err := s.Store.CreateLoanApplication(ctx, u.ID, a.ID, amount, terms); err != nil {
 		if errors.Is(err, store.ErrDuplicate) {
-			// Double-click, or an application is already waiting: just show the one on file.
 			if l, lerr := s.Store.LatestLoanApplication(ctx, u.ID); lerr == nil && l.Status == "pending" {
 				http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
 				return
@@ -927,7 +896,6 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, u *store.User) {
 	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
 }
 
-// checkAmount parses and validates the amount a customer wants, against what they qualify for.
 func checkAmount(a *store.Assessment, raw string) (float64, error) {
 	amount, err := strconv.ParseFloat(strings.NewReplacer(",", "", " ", "").Replace(raw), 64)
 	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
@@ -943,7 +911,6 @@ func checkAmount(a *store.Assessment, raw string) (float64, error) {
 	return amount, nil
 }
 
-// priceMessage turns a pricing error into something a customer can act on.
 func priceMessage(err error) string {
 	var ue *pricing.UnaffordableError
 	if errors.As(err, &ue) && ue.MaxKES > 0 {
@@ -956,8 +923,6 @@ func priceMessage(err error) string {
 	return "We couldn't work out the repayment terms. Please try again."
 }
 
-// terms returns the repayment terms for an amount as JSON, so the form can update as the customer types.
-// It uses the same rules as apply, so what they see is what they get.
 func (s *Server) terms(w http.ResponseWriter, r *http.Request, u *store.User) {
 	reply := func(status int, v any) {
 		w.Header().Set("Content-Type", "application/json")

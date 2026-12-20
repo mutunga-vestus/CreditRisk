@@ -1,5 +1,5 @@
-// Stand-in for your real model service so you can test the app end to end.
-// Run: go run ./backend/cmd/mockml   (listens on :8100, the same port as the real model API, so run only one of them)
+// Stand-in for the real model service to test the app end to end.
+// Run: go run ./backend/cmd/mockml
 package main
 
 import (

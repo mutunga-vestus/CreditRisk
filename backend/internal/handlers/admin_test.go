@@ -78,14 +78,13 @@ func TestAdminLoanPageShowsApplicantAndApprove(t *testing.T) {
 	})
 	for _, want := range []string{
 		"Applicant", "Renting", "Business", "34", "91%", "Approve, up to", `value="approve"`,
-		"changed their details", // edited after scoring
+		"changed their details",
 		"Previous default on file",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("page is missing %q", want)
 		}
 	}
-	// The name goes into a JS string in confirm(); the apostrophe must not be able to break out of it.
 	if strings.Contains(out, "for Grace O'Brien?") {
 		t.Error("apostrophe in a name was not escaped inside the confirm() script")
 	}

@@ -1,4 +1,3 @@
-
 package statement
 
 import (
@@ -7,7 +6,7 @@ import (
 	"math"
 	"strconv"
 	"time"
-	_ "time/tzdata" 
+	_ "time/tzdata"
 
 	"github.com/go-pdf/fpdf"
 
@@ -33,14 +32,13 @@ var MethodLabels = map[string]string{
 }
 var MethodOrder = []string{"mpesa", "bank", "cash", "other"}
 
-
 const (
 	StatusPaid      = "Paid"
 	StatusPart      = "Part paid"
 	StatusOverdue   = "Overdue"
 	StatusNext      = "Next due"
 	StatusUpcoming  = "Upcoming"
-	StatusScheduled = "Scheduled" 
+	StatusScheduled = "Scheduled"
 )
 
 type PaymentIn struct {
@@ -64,7 +62,7 @@ type Input struct {
 	CustomerEmail  string
 	Issuer         string
 	Payments       []PaymentIn
-	Now            time.Time 
+	Now            time.Time
 }
 
 type Payment struct {
@@ -83,21 +81,21 @@ type Line struct {
 
 type NextPayment struct {
 	Due       time.Time
-	AmountKES float64 
+	AmountKES float64
 	Overdue   bool
 }
 
 type Invoice struct {
 	ID                int64
-	Number            string 
-	LoanRef           string 
+	Number            string
+	LoanRef           string
 	StatusLabel       string
 	Issuer            string
 	CustomerName      string
 	CustomerEmail     string
 	IssuedAt          time.Time
 	Disbursed         bool
-	DisbursedAt       time.Time 
+	DisbursedAt       time.Time
 	PrincipalKES      float64
 	AnnualRatePct     float64
 	Months            int
@@ -113,7 +111,6 @@ type Invoice struct {
 	Rows              []Line
 	Payments          []Payment
 }
-
 
 func Build(in Input) *Invoice {
 	if in.Months <= 0 || in.AmountKES <= 0 || in.InstallmentKES <= 0 {
@@ -231,19 +228,18 @@ func (inv *Invoice) note() string {
 		"Payments are applied to the oldest unpaid instalment first. This invoice shows the repayment schedule and payments recorded so far."
 }
 
-
 func (inv *Invoice) PDF() ([]byte, error) {
 	pdf := fpdf.New("P", "mm", "A4", "")
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 	pdf.SetMargins(15, 15, 15)
 	pdf.SetAutoPageBreak(false, 0)
-	pdf.SetCellMargin(2.2) 
+	pdf.SetCellMargin(2.2)
 	pdf.SetTitle(inv.Number, false)
 	pdf.AddPage()
 
 	ink := func() { pdf.SetTextColor(27, 35, 64) }
 	grey := func() { pdf.SetTextColor(110, 110, 120) }
-	room := func(h float64) { 
+	room := func(h float64) {
 		if pdf.GetY()+h > 280 {
 			pdf.AddPage()
 			pdf.SetY(15)

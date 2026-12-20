@@ -12,8 +12,8 @@ func TestShowLoanCard(t *testing.T) {
 	paid := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	repaid := &statement.Invoice{Repaid: true, Payments: []statement.Payment{{PaidAt: paid}}}
 	active := &statement.Invoice{}
-	before := &store.Assessment{CreatedAt: paid.Add(-48 * time.Hour)} // run while the loan was active
-	after := &store.Assessment{CreatedAt: paid.Add(time.Hour)}        // run after the last payment
+	before := &store.Assessment{CreatedAt: paid.Add(-48 * time.Hour)}
+	after := &store.Assessment{CreatedAt: paid.Add(time.Hour)}
 	loan := func(status string) *store.LoanApplication { return &store.LoanApplication{Status: status} }
 
 	cases := []struct {

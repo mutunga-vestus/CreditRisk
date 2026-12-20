@@ -17,7 +17,7 @@ func active() Input {
 	in := sample()
 	d := time.Date(2026, 11, 20, 9, 0, 0, 0, eat)
 	in.Status, in.DisbursedAt = "disbursed", &d
-	in.Now = time.Date(2027, 3, 1, 12, 0, 0, 0, eat) 
+	in.Now = time.Date(2027, 3, 1, 12, 0, 0, 0, eat)
 	return in
 }
 
@@ -29,7 +29,7 @@ func TestBuildAndPDF(t *testing.T) {
 	if inv.Number != "INV-000012" || inv.LoanRef != "LN-000012" {
 		t.Fatalf("bad numbers: %s %s", inv.Number, inv.LoanRef)
 	}
-	if inv.IssuedAt.Day() != 16 { 
+	if inv.IssuedAt.Day() != 16 {
 		t.Fatalf("issued date %v is not in Nairobi time", inv.IssuedAt)
 	}
 	if last := inv.Rows[len(inv.Rows)-1]; last.BalanceKES != 0 {
@@ -70,7 +70,7 @@ func TestPaymentsFillOldestInstalmentFirst(t *testing.T) {
 	if inv.Rows[0].Status != StatusPaid {
 		t.Fatalf("row 1: %q", inv.Rows[0].Status)
 	}
-	if inv.Rows[1].Status != StatusOverdue { // half paid, but due 20 Jan has passed
+	if inv.Rows[1].Status != StatusOverdue {
 		t.Fatalf("row 2: %q", inv.Rows[1].Status)
 	}
 	if inv.Rows[2].Status != StatusOverdue || inv.Rows[3].Status != StatusUpcoming && inv.Rows[3].Status != StatusNext {
@@ -79,7 +79,7 @@ func TestPaymentsFillOldestInstalmentFirst(t *testing.T) {
 	if inv.NextDue == nil || !inv.NextDue.Overdue || inv.NextDue.AmountKES != pay/2 {
 		t.Fatalf("next due: %+v", inv.NextDue)
 	}
-	wantOverdue := pay/2 + pay // row 2 remainder + row 3
+	wantOverdue := pay/2 + pay
 	if inv.OverdueKES != wantOverdue {
 		t.Fatalf("overdue %v, want %v", inv.OverdueKES, wantOverdue)
 	}
