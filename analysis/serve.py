@@ -1,5 +1,5 @@
 """ML API for the Go backend. Uses your trained model (xgb_model.joblib) and best_threshold.
-Run  uvicorn analysis.serve:app --port 9000
+Run  uvicorn analysis.serve:app --port 8100
 """
 import os
 import warnings

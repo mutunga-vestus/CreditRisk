@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"github.com/joho/godotenv"
 
 	"loanscore/backend/internal/handlers"
 	"loanscore/backend/internal/mailer"
@@ -25,7 +26,8 @@ func env(k, def string) string {
 func main() {
 	loadDotEnv(".env")
 	ctx := context.Background()
-	st, err := store.New(ctx, env("DATABASE_URL", "postgres://postgres:festus5531@localhost:5432/CreditRisk?sslmode=disable"))
+	databaseURL := os.Getenv("DATABASE_URL")
+	st, err := store.New(ctx,databaseURL )
 	if err != nil {
 		log.Fatalf("database: %v", err)
 	}
