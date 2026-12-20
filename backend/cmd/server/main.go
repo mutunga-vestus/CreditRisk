@@ -26,7 +26,7 @@ func main() {
 	loadDotEnv(".env")
 	ctx := context.Background()
 	databaseURL := os.Getenv("DATABASE_URL")
-	st, err := store.New(ctx,databaseURL )
+	st, err := store.New(ctx, databaseURL)
 	if err != nil {
 		log.Fatalf("database: %v", err)
 	}
